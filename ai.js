@@ -28,13 +28,13 @@
 
 // ── Model map — update IDs here when new versions drop ───────────────────────
 const MODELS = {
-  plan:     "claude-opus-4-5",       // planning, architecture, strategy
-  security: "claude-opus-4-5",       // security, crypto, audits — high stakes
+  plan:     "claude-opus-4-8",       // planning, architecture, strategy
+  security: "claude-opus-4-8",       // security, crypto, audits — high stakes
   debug:    "claude-sonnet-4-6",     // debugging, investigation
   explain:  "claude-sonnet-4-6",     // explanations, analysis
   edit:     "claude-haiku-4-5",      // simple edits, tests, formatting
   // score-based fallbacks (when no intent detected)
-  high:     "claude-opus-4-5",       // score ≥ 80
+  high:     "claude-opus-4-8",       // score ≥ 80
   mid:      "claude-sonnet-4-6",     // score 60–79
   low:      "claude-haiku-4-5",      // score < 60 (but above threshold)
 };
