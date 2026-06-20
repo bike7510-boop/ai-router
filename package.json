@@ -1,0 +1,19 @@
+{
+  "name": "ai-router",
+  "version": "1.0.0",
+  "description": "CLI that routes tasks to OpenAI Codex or Claude based on complexity, with automatic load-shedding when Claude context is high",
+  "type": "module",
+  "bin": {
+    "ai": "./ai.js"
+  },
+  "keywords": ["ai", "claude", "codex", "openai", "anthropic", "cli", "orchestration", "routing"],
+  "author": "andrej7510",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": ""
+  }
+}
