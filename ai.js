@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 /**
  * ai — Orchestrator that routes tasks to Codex or Claude based on complexity
- *      and task intent, picking the cheapest Claude model that can do the job.
+ *      and task intent, picking the right Claude model per process type.
  *
  * Intent → model mapping:
- *   plan / strategy / architecture → PLAN model   (most powerful)
- *   security / crypto / audit      → SECURITY model
- *   debug / investigate            → DEBUG model
- *   explain / analyse              → EXPLAIN model
- *   edit / refactor / simple fix   → EDIT model
- *   test / format / typo           → EDIT model   (cheapest)
- *   (no intent detected, fallback) → score-based  (haiku / sonnet / opus)
+ *   plan     / strategy / architecture → fable-5    (highest reasoning — token-limited, use sparingly)
+ *   security / crypto / audit          → opus-4-6   (high stakes)
+ *   develop  / implement / build       → sonnet-4-6 (strong coder)
+ *   debug    / investigate / trace     → sonnet-4-6 (reasoning + code)
+ *   test     / spec / coverage         → haiku-4-5  (structured, cheap)
+ *   explain  / analyse / summarize     → haiku-4-5  (fast read)
+ *   edit     / rename / format / typo  → haiku-4-5  (cheapest)
+ *   (no intent detected, fallback)     → score-based (haiku / sonnet / opus)
  *
  * Load-shedding thresholds:
  *   Claude < 80% → threshold 40   (normal)
@@ -28,15 +29,18 @@
 
 // ── Model map — update IDs here when new versions drop ───────────────────────
 const MODELS = {
-  plan:     "claude-opus-4-8",       // planning, architecture, strategy
-  security: "claude-opus-4-8",       // security, crypto, audits — high stakes
-  debug:    "claude-sonnet-4-6",     // debugging, investigation
-  explain:  "claude-sonnet-4-6",     // explanations, analysis
-  edit:     "claude-haiku-4-5",      // simple edits, tests, formatting
-  // score-based fallbacks (when no intent detected)
-  high:     "claude-opus-4-8",       // score ≥ 80
-  mid:      "claude-sonnet-4-6",     // score 60–79
-  low:      "claude-haiku-4-5",      // score < 60 (but above threshold)
+  // Process-based (intent takes priority over score)
+  plan:     "claude-fable-5",            // planning, architecture, strategy — USE SPARINGLY (token-limited)
+  security: "claude-opus-4-6",           // security, crypto, audits — high stakes
+  develop:  "claude-sonnet-4-6",         // implement, build, create new features
+  debug:    "claude-sonnet-4-6",         // debugging, investigation, root-cause
+  test:     "claude-haiku-4-5-20251001", // unit tests, specs, coverage, mocks
+  explain:  "claude-haiku-4-5-20251001", // explanations, analysis, summaries
+  edit:     "claude-haiku-4-5-20251001", // rename, format, small fixes, typos
+  // Score-based fallbacks (when no intent detected)
+  high:     "claude-opus-4-6",           // score ≥ 80 — opus handles general complexity
+  mid:      "claude-sonnet-4-6",         // score 60–79
+  low:      "claude-haiku-4-5-20251001", // score < 60 (but above threshold)
 };
 
 import { execFileSync, execSync } from "child_process";
@@ -44,7 +48,23 @@ import { readFileSync, writeFileSync, existsSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
 
-const LOAD_FILE = join(homedir(), ".ai-router", "claude-load");
+const LOAD_FILE   = join(homedir(), ".ai-router", "claude-load");
+const FABLE5_FILE = join(homedir(), ".ai-router", "fable5-available");
+
+// ── Fable 5 availability ──────────────────────────────────────────────────────
+
+function isFable5Available() {
+  if (!existsSync(FABLE5_FILE)) return true; // default: available
+  return readFileSync(FABLE5_FILE, "utf8").trim() !== "false";
+}
+
+function writeFable5(available) {
+  writeFileSync(FABLE5_FILE, available ? "true" : "false", "utf8");
+}
+
+function planModel() {
+  return isFable5Available() ? MODELS.plan : "claude-opus-4-8";
+}
 
 // ── Claude load helpers ───────────────────────────────────────────────────────
 
@@ -73,18 +93,20 @@ function loadLabel(load) {
 // ── Intent detector ───────────────────────────────────────────────────────────
 
 const INTENT_PATTERNS = {
-  plan: /\b(plan|design|architect|brainstorm|strategy|roadmap|outline|structure|organiz|scaffold)\b/i,
-  security: /\b(security|encrypt|decrypt|auth(?:entication|oriz)?|vulnerabilit|threat|attack|ecdh|tls|aes|csrf|xss|injection|audit|pentest|harden)\b/i,
-  debug: /\b(debug|why (is|does|isn.t|doesn.t)|broken|not work(?:ing)?|doesn.t work|failing|crash(?:ing)?|error|investigate|trace|root cause|symptom)\b/i,
-  explain: /\b(explain|how does|what (is|does|are)|understand|analyse|analyze|overview|summarize|describe|clarify)\b/i,
-  edit: /\b(add|fix|rename|change|update|remove|delete|insert|set|replace|convert|refactor|extract|move|split|merge|cleanup|simplify)\b/i,
-  test: /\b(unit test|test for|write (a )?test|spec|coverage|mock|stub|format|lint|typo|comment|docstring)\b/i,
+  // Priority order (highest → lowest): plan > security > debug > develop > test > explain > edit
+  plan:     /\b(plan|design|architect|brainstorm|strategy|roadmap|outline|structure|organiz|scaffold|system design|high.?level)\b/i,
+  security: /\b(security|encrypt|decrypt|auth(?:entication|oriz)?|vulnerabilit|threat|attack|ecdh|tls|aes|csrf|xss|injection|audit|pentest|harden|zero.?trust|rbac)\b/i,
+  debug:    /\b(debug|why (is|does|isn.t|doesn.t)|broken|not work(?:ing)?|doesn.t work|failing|crash(?:ing)?|error|investigate|trace|root cause|symptom|regression|flaky)\b/i,
+  develop:  /\b(implement|build|create|develop|write (a |the )?(feature|endpoint|service|component|module|class|function|api)|add (a |the )?(feature|route|handler|middleware)|integrate|wire up|connect)\b/i,
+  test:     /\b(unit tests?|integration tests?|e2e tests?|test for|write (a |the )?tests?|specs?|coverage|mock|stub|fixture|assert|snapshot)\b/i,
+  explain:  /\b(explain|how does|what (is|does|are)|understand|analyse|analyze|overview|summarize|describe|clarify|walk me through|tell me about)\b/i,
+  edit:     /\b(rename|change|update|remove|delete|insert|set|replace|convert|refactor|extract|move|split|merge|cleanup|simplify|format|lint|typo|comment|docstring|fix (a )?(typo|comment|name|variable))\b/i,
 };
 
 /**
  * Detect the primary intent of a task string.
  * Returns the first matching intent key, or null if none match.
- * Priority order: plan > security > debug > explain > edit > test
+ * Priority order: plan > security > debug > develop > test > explain > edit
  */
 function detectIntent(task) {
   for (const [intent, pattern] of Object.entries(INTENT_PATTERNS)) {
@@ -99,12 +121,13 @@ function detectIntent(task) {
  */
 function claudeModel(task, s) {
   const intent = detectIntent(task);
-  if (intent === "plan")     return { model: MODELS.plan,     intent };
+  if (intent === "plan")     return { model: planModel(),      intent };
   if (intent === "security") return { model: MODELS.security, intent };
   if (intent === "debug")    return { model: MODELS.debug,    intent };
+  if (intent === "develop")  return { model: MODELS.develop,  intent };
+  if (intent === "test")     return { model: MODELS.test,     intent };
   if (intent === "explain")  return { model: MODELS.explain,  intent };
   if (intent === "edit")     return { model: MODELS.edit,     intent };
-  if (intent === "test")     return { model: MODELS.edit,     intent };   // haiku is fine
   // fallback: score bands
   const model = s >= 80 ? MODELS.high : s >= 60 ? MODELS.mid : MODELS.low;
   return { model, intent: null };
@@ -152,21 +175,35 @@ function score(task) {
 
 const args = process.argv.slice(2);
 
-let forceCodex  = false;
-let forceClaude = false;
-let dryRun      = false;
-let setLoad     = null;
-let showStatus  = false;
-const taskParts = [];
+let forceCodex   = false;
+let forceClaude  = false;
+let dryRun       = false;
+let setLoad      = null;
+let showStatus   = false;
+let setFable5    = null; // true = on, false = off
+const taskParts  = [];
 
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
-  if (arg === "--codex")    { forceCodex  = true; continue; }
-  if (arg === "--claude")   { forceClaude = true; continue; }
-  if (arg === "--dry")      { dryRun      = true; continue; }
-  if (arg === "--status")   { showStatus  = true; continue; }
-  if (arg === "--set-load") { setLoad = parseInt(args[++i], 10); continue; }
+  if (arg === "--codex")      { forceCodex  = true;  continue; }
+  if (arg === "--claude")     { forceClaude = true;  continue; }
+  if (arg === "--dry")        { dryRun      = true;  continue; }
+  if (arg === "--status")     { showStatus  = true;  continue; }
+  if (arg === "--fable5-on")  { setFable5   = true;  continue; }
+  if (arg === "--fable5-off") { setFable5   = false; continue; }
+  if (arg === "--set-load")   { setLoad = parseInt(args[++i], 10); continue; }
   taskParts.push(arg);
+}
+
+// ── --fable5-on / --fable5-off ────────────────────────────────────────────────
+if (setFable5 !== null) {
+  writeFable5(setFable5);
+  const state = setFable5 ? `claude-fable-5  ✓ available` : `claude-opus-4-8  (fable-5 limit reached)`;
+  console.log(`\n┌─ AI Router — Fable 5 updated ────────────────────`);
+  console.log(`│  Planning → ${state}`);
+  console.log(`│  Toggle:  ai --fable5-on  /  ai --fable5-off`);
+  console.log(`└──────────────────────────────────────────────────\n`);
+  process.exit(0);
 }
 
 // ── --set-load ────────────────────────────────────────────────────────────────
@@ -194,13 +231,15 @@ if (showStatus) {
   console.log(`│  Claude usage: ${load}%  [${loadLabel(load)}]`);
   console.log(`│  Threshold:    ${threshold}  (score < ${threshold} → Codex)`);
   console.log(`│`);
+  const fable5Status = isFable5Available() ? `${MODELS.plan}  ✓` : `claude-opus-4-8  (fable-5 off)`;
   console.log(`│  Intent-based routing (takes priority over score):`);
-  console.log(`│    plan     → ${MODELS.plan}`);
+  console.log(`│    plan     → ${fable5Status}`);
   console.log(`│    security → ${MODELS.security}`);
   console.log(`│    debug    → ${MODELS.debug}`);
+  console.log(`│    develop  → ${MODELS.develop}`);
+  console.log(`│    test     → ${MODELS.test}`);
   console.log(`│    explain  → ${MODELS.explain}`);
   console.log(`│    edit     → ${MODELS.edit}`);
-  console.log(`│    test     → ${MODELS.edit}`);
   console.log(`│`);
   console.log(`│  Score fallback (no intent detected):`);
   console.log(`│    score ≥ 80  → ${MODELS.high}`);
@@ -252,13 +291,20 @@ if (forceCodex) {
   ({ model, intent } = claudeModel(task, s));
   reason = `forced via --claude`;
 } else {
-  if (s >= THRESHOLD) {
+  // Intent always wins — a detected process type overrides the score threshold.
+  // Score-based Codex fallback only applies when no intent is found.
+  const detectedIntent = detectIntent(task);
+  if (detectedIntent) {
+    tool   = "claude";
+    ({ model, intent } = claudeModel(task, s));
+    reason = `intent:${detectedIntent} (score ${s}/100)`;
+  } else if (s >= THRESHOLD) {
     tool   = "claude";
     ({ model, intent } = claudeModel(task, s));
     reason = `score ${s}/100 ≥ ${THRESHOLD}`;
   } else {
     tool   = "codex";
-    reason = `score ${s}/100 < ${THRESHOLD}`;
+    reason = `score ${s}/100 < ${THRESHOLD}, no intent`;
   }
 }
 
