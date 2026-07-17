@@ -1,105 +1,114 @@
 # ai-router
 
-CLI orchestrator that automatically routes tasks to **OpenAI Codex** or **Anthropic Claude** based on task complexity — and shifts more work to Codex when Claude's context window is running high.
-
-## Install
-
-```bash
-npm install -g ai-router
-```
-
-Requires `codex` and `claude` CLIs to be installed and authenticated:
-
-```bash
-npm install -g @openai/codex
-npm install -g @anthropic-ai/claude-code
-```
+A CLI that routes AI tasks to **Codex** or **Claude** based on task complexity and intent, automatically picking the right Claude model per task type.
 
 ## How it works
 
-Every task is scored 0–100 using keyword and length heuristics. Routing happens in two layers:
+Every task is scored (0–100) and its intent is detected. Intent always wins over the score — if a task matches a known pattern, it goes straight to the right model.
 
-**1. Intent detection (takes priority)**
+### Intent → model mapping
 
-The task is matched against intent patterns first. Each intent maps to the most appropriate Claude model:
+| Intent | Keywords | Model |
+|--------|----------|-------|
+| `plan` | plan, design, architect, strategy, roadmap… | `claude-fable-5` *(falls back to `claude-opus-4-8` when token limit hit)* |
+| `security` | security, encrypt, auth, vulnerability, audit… | `claude-opus-4-6` |
+| `develop` | implement, build, create, feature, endpoint… | `claude-sonnet-4-6` |
+| `debug` | debug, broken, not working, crash, error… | `claude-sonnet-4-6` |
+| `test` | unit test, spec, coverage, mock, fixture… | `claude-haiku-4-5` |
+| `explain` | explain, how does, summarize, overview… | `claude-haiku-4-5` |
+| `edit` | rename, format, refactor, typo, cleanup… | `claude-haiku-4-5` |
 
-| Intent | Trigger keywords | Model |
-|--------|-----------------|-------|
-| `plan` | design, architect, brainstorm, strategy, roadmap, scaffold | `claude-opus-4-5` |
-| `security` | security, encrypt, auth, vulnerability, threat, audit, pentest | `claude-opus-4-5` |
-| `debug` | why, broken, not working, crash, investigate, root cause | `claude-sonnet-4-6` |
-| `explain` | explain, how does, analyse, understand, overview, summarize | `claude-sonnet-4-6` |
-| `edit` | add, fix, rename, change, update, remove, refactor, extract | `claude-haiku-4-5` |
-| `test` / `format` | unit test, lint, typo, format, mock, coverage | `claude-haiku-4-5` |
-
-**2. Score-based fallback (no intent detected)**
+When no intent is detected, the score decides:
 
 | Score | Model |
 |-------|-------|
-| ≥ 80  | `claude-opus-4-5` |
+| ≥ 80 | `claude-opus-4-6` |
 | 60–79 | `claude-sonnet-4-6` |
-| < 60  | `claude-haiku-4-5` |
+| < threshold | Codex |
 
-Tasks that score below the routing threshold go to **Codex** regardless of intent.
+### Load-shedding
 
-**3. Load-shedding**
+Set Claude's context usage to raise the Codex threshold and shed load:
 
-The routing threshold shifts automatically when Claude's context usage is high:
+| Claude load | Threshold (score < X → Codex) |
+|-------------|-------------------------------|
+| < 80% | 40 (normal) |
+| ≥ 80% | 60 (Codex handles medium tasks) |
+| ≥ 90% | 80 (almost everything → Codex) |
 
-| Claude load | Threshold | Effect |
-|-------------|-----------|--------|
-| < 80%       | 40        | Normal routing |
-| ≥ 80%       | 60        | Codex handles medium-complexity tasks |
-| ≥ 90%       | 80        | Almost everything goes to Codex |
+## Installation
+
+Requires `codex` and `claude` CLIs to be installed and authenticated.
+
+```bash
+git clone https://github.com/bike7510-boop/ai-router ~/.ai-router
+cd ~/.ai-router
+npm install
+chmod +x ai.js
+```
+
+Add to your shell config (`~/.zshrc` or `~/.bashrc`):
+
+```bash
+export PATH="$HOME/.ai-router:$PATH"
+```
 
 ## Usage
 
 ```bash
-# Auto-route based on complexity
-ai "add a null check to the confirm handler"       # → Codex
-ai "why is the serial handshake timing out"        # → Claude
-ai "brainstorm an encryption strategy"             # → Claude
-
-# Force a specific tool
-ai --codex  "write a unit test for deriveDigest"
-ai --claude "design the auth flow"
-
-# Preview routing without running
-ai --dry "your task here"
-
-# Set Claude context usage (0–100)
-ai --set-load 85
-
-# Show current load + threshold
-ai --status
+ai "your task"                  # auto-route
+ai --codex  "..."               # force Codex
+ai --claude "..."               # force Claude
+ai --dry    "..."               # show routing decision only, don't run
+ai --status                     # show current load + model table
+ai --set-load 85                # tell router Claude is at 85% context usage
+ai --fable5-on                  # enable Fable 5 for planning tasks
+ai --fable5-off                 # fall back to claude-opus-4-8 (when token limit hit)
 ```
 
-## Load management
+### Examples
 
-When your Claude session is approaching its context limit, tell the router:
+```bash
+ai "debug why the API returns 500 on POST /users"
+# → CLAUDE  →  claude-sonnet-4-6  [debug]
+
+ai "plan the architecture for a multi-tenant SaaS platform"
+# → CLAUDE  →  claude-fable-5  [plan]
+
+ai "rename variable userObj to user in auth.ts"
+# → CODEX  (score 20/100 < 40, no intent)
+
+ai --set-load 90
+ai "add error handling to fetchUser"
+# → CODEX  ⚡ Claude at 90% — threshold raised to 80
+```
+
+## Fable 5 token limit
+
+Fable 5 has a strict token budget. When it runs out:
+
+```bash
+ai --fable5-off   # planning falls back to claude-opus-4-8
+ai --fable5-on    # re-enable once the limit resets
+```
+
+State is stored in `~/.ai-router/fable5-available`.
+
+## Load management
 
 ```bash
 ai --set-load 85   # Claude at 85% → threshold raises to 60
 ai --set-load 92   # Claude at 92% → threshold raises to 80
-ai --set-load 0    # Back to normal
+ai --set-load 0    # back to normal
 ```
 
-The load value is stored in `~/.ai-router/claude-load` and persists across sessions.
+Load value persists in `~/.ai-router/claude-load` across sessions.
 
-## Routing examples
+## Files
 
-| Task | Score | Intent | Model | At 85% | At 92% |
-|------|-------|--------|-------|--------|--------|
-| `rename function` | 10 | edit | — | Codex | Codex |
-| `add a null check` | 20 | edit | — | Codex | Codex |
-| `explain the escrow flow` | 42 | explain | `sonnet-4-6` | Codex | Codex |
-| `debug serial timeout` | 74 | debug | `sonnet-4-6` | `sonnet-4-6` | Codex |
-| `design an encryption strategy` | 86 | security | `opus-4-5` | `opus-4-5` | `opus-4-5` |
-| `architect the payment flow` | 78 | plan | `opus-4-5` | `opus-4-5` | Codex |
-| `why is the handshake failing` | 62 | debug | `sonnet-4-6` | `sonnet-4-6` | Codex |
-
-## Future improvements
-
-- Per-project `.ai-router.json` config (custom patterns + thresholds)
-- Auto-detect Claude context usage via API
-- Support additional AI CLI tools
+| File | Purpose |
+|------|---------|
+| `ai.js` | Main router script |
+| `claude-load` | Persisted Claude context usage (0–100) |
+| `fable5-available` | Fable 5 on/off flag (`true`/`false`) |
+| `hook.sh` | Shell hook for Claude Code integration |
