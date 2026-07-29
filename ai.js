@@ -4,10 +4,10 @@
  *      and task intent, picking the right Claude model per process type.
  *
  * Intent → model mapping:
- *   plan     / strategy / architecture → fable-5    (highest reasoning — token-limited, use sparingly)
- *   security / crypto / audit          → opus-4-6   (high stakes)
- *   develop  / implement / build       → sonnet-4-6 (strong coder)
- *   debug    / investigate / trace     → sonnet-4-6 (reasoning + code)
+ *   plan     / strategy / architecture → opus-5     (highest reasoning)
+ *   security / crypto / audit          → opus-5     (high stakes)
+ *   develop  / implement / build       → sonnet-5   (strong coder)
+ *   debug    / investigate / trace     → sonnet-5   (reasoning + code)
  *   test     / spec / coverage         → haiku-4-5  (structured, cheap)
  *   explain  / analyse / summarize     → haiku-4-5  (fast read)
  *   edit     / rename / format / typo  → haiku-4-5  (cheapest)
@@ -30,17 +30,17 @@
 // ── Model map — update IDs here when new versions drop ───────────────────────
 const MODELS = {
   // Process-based (intent takes priority over score)
-  plan:     "claude-fable-5",            // planning, architecture, strategy — USE SPARINGLY (token-limited)
-  security: "claude-opus-4-6",           // security, crypto, audits — high stakes
-  develop:  "claude-sonnet-4-6",         // implement, build, create new features
-  debug:    "claude-sonnet-4-6",         // debugging, investigation, root-cause
-  test:     "claude-haiku-4-5-20251001", // unit tests, specs, coverage, mocks
-  explain:  "claude-haiku-4-5-20251001", // explanations, analysis, summaries
-  edit:     "claude-haiku-4-5-20251001", // rename, format, small fixes, typos
+  plan:     "claude-opus-5",               // planning, architecture, strategy
+  security: "claude-opus-5",              // security, crypto, audits — high stakes
+  develop:  "claude-sonnet-5",            // implement, build, create new features
+  debug:    "claude-sonnet-5",            // debugging, investigation, root-cause
+  test:     "claude-haiku-4-5-20251001",  // unit tests, specs, coverage, mocks
+  explain:  "claude-haiku-4-5-20251001",  // explanations, analysis, summaries
+  edit:     "claude-haiku-4-5-20251001",  // rename, format, small fixes, typos
   // Score-based fallbacks (when no intent detected)
-  high:     "claude-opus-4-6",           // score ≥ 80 — opus handles general complexity
-  mid:      "claude-sonnet-4-6",         // score 60–79
-  low:      "claude-haiku-4-5-20251001", // score < 60 (but above threshold)
+  high:     "claude-opus-5",              // score ≥ 80 — opus handles general complexity
+  mid:      "claude-sonnet-5",            // score 60–79
+  low:      "claude-haiku-4-5-20251001",  // score < 60 (but above threshold)
 };
 
 import { execFileSync, execSync } from "child_process";
@@ -63,7 +63,7 @@ function writeFable5(available) {
 }
 
 function planModel() {
-  return isFable5Available() ? MODELS.plan : "claude-opus-4-8";
+  return MODELS.plan;
 }
 
 // ── Claude load helpers ───────────────────────────────────────────────────────
@@ -198,7 +198,7 @@ for (let i = 0; i < args.length; i++) {
 // ── --fable5-on / --fable5-off ────────────────────────────────────────────────
 if (setFable5 !== null) {
   writeFable5(setFable5);
-  const state = setFable5 ? `claude-fable-5  ✓ available` : `claude-opus-4-8  (fable-5 limit reached)`;
+  const state = setFable5 ? `claude-fable-5  ✓ available` : `claude-opus-5  (fable-5 limit reached)`;
   console.log(`\n┌─ AI Router — Fable 5 updated ────────────────────`);
   console.log(`│  Planning → ${state}`);
   console.log(`│  Toggle:  ai --fable5-on  /  ai --fable5-off`);
@@ -231,7 +231,7 @@ if (showStatus) {
   console.log(`│  Claude usage: ${load}%  [${loadLabel(load)}]`);
   console.log(`│  Threshold:    ${threshold}  (score < ${threshold} → Codex)`);
   console.log(`│`);
-  const fable5Status = isFable5Available() ? `${MODELS.plan}  ✓` : `claude-opus-4-8  (fable-5 off)`;
+  const fable5Status = isFable5Available() ? `${MODELS.plan}  ✓` : `claude-opus-5  (fable-5 off)`;
   console.log(`│  Intent-based routing (takes priority over score):`);
   console.log(`│    plan     → ${fable5Status}`);
   console.log(`│    security → ${MODELS.security}`);
