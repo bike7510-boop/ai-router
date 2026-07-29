@@ -49,22 +49,6 @@ import { join } from "path";
 import { homedir } from "os";
 
 const LOAD_FILE   = join(homedir(), ".ai-router", "claude-load");
-const FABLE5_FILE = join(homedir(), ".ai-router", "fable5-available");
-
-// ── Fable 5 availability ──────────────────────────────────────────────────────
-
-function isFable5Available() {
-  if (!existsSync(FABLE5_FILE)) return true; // default: available
-  return readFileSync(FABLE5_FILE, "utf8").trim() !== "false";
-}
-
-function writeFable5(available) {
-  writeFileSync(FABLE5_FILE, available ? "true" : "false", "utf8");
-}
-
-function planModel() {
-  return MODELS.plan;
-}
 
 // ── Claude load helpers ───────────────────────────────────────────────────────
 
@@ -121,7 +105,7 @@ function detectIntent(task) {
  */
 function claudeModel(task, s) {
   const intent = detectIntent(task);
-  if (intent === "plan")     return { model: planModel(),      intent };
+  if (intent === "plan")     return { model: MODELS.plan,      intent };
   if (intent === "security") return { model: MODELS.security, intent };
   if (intent === "debug")    return { model: MODELS.debug,    intent };
   if (intent === "develop")  return { model: MODELS.develop,  intent };
@@ -180,7 +164,6 @@ let forceClaude  = false;
 let dryRun       = false;
 let setLoad      = null;
 let showStatus   = false;
-let setFable5    = null; // true = on, false = off
 const taskParts  = [];
 
 for (let i = 0; i < args.length; i++) {
@@ -189,21 +172,8 @@ for (let i = 0; i < args.length; i++) {
   if (arg === "--claude")     { forceClaude = true;  continue; }
   if (arg === "--dry")        { dryRun      = true;  continue; }
   if (arg === "--status")     { showStatus  = true;  continue; }
-  if (arg === "--fable5-on")  { setFable5   = true;  continue; }
-  if (arg === "--fable5-off") { setFable5   = false; continue; }
   if (arg === "--set-load")   { setLoad = parseInt(args[++i], 10); continue; }
   taskParts.push(arg);
-}
-
-// ── --fable5-on / --fable5-off ────────────────────────────────────────────────
-if (setFable5 !== null) {
-  writeFable5(setFable5);
-  const state = setFable5 ? `claude-fable-5  ✓ available` : `claude-opus-5  (fable-5 limit reached)`;
-  console.log(`\n┌─ AI Router — Fable 5 updated ────────────────────`);
-  console.log(`│  Planning → ${state}`);
-  console.log(`│  Toggle:  ai --fable5-on  /  ai --fable5-off`);
-  console.log(`└──────────────────────────────────────────────────\n`);
-  process.exit(0);
 }
 
 // ── --set-load ────────────────────────────────────────────────────────────────
@@ -231,9 +201,8 @@ if (showStatus) {
   console.log(`│  Claude usage: ${load}%  [${loadLabel(load)}]`);
   console.log(`│  Threshold:    ${threshold}  (score < ${threshold} → Codex)`);
   console.log(`│`);
-  const fable5Status = isFable5Available() ? `${MODELS.plan}  ✓` : `claude-opus-5  (fable-5 off)`;
   console.log(`│  Intent-based routing (takes priority over score):`);
-  console.log(`│    plan     → ${fable5Status}`);
+  console.log(`│    plan     → ${MODELS.plan}`);
   console.log(`│    security → ${MODELS.security}`);
   console.log(`│    debug    → ${MODELS.debug}`);
   console.log(`│    develop  → ${MODELS.develop}`);
