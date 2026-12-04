@@ -1,7 +1,7 @@
 {
   "name": "@andrej7510/ai-router",
-  "version": "1.0.0",
-  "description": "CLI that routes tasks to OpenAI Codex or Claude based on complexity, with automatic load-shedding when Claude context is high",
+  "version": "2.1.0",
+  "description": "Routes tasks to protocols in which Claude and Codex verify and challenge each other; always-current models on both subscriptions",
   "type": "module",
   "bin": {
     "ai": "ai.js"
@@ -20,5 +20,9 @@
   "license": "MIT",
   "engines": {
     "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test",
+    "sync": "node sync-models.js"
   }
 }

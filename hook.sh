@@ -15,6 +15,11 @@ PROMPT=$(node -e "
   });
 " 2>/dev/null)
 
+# runs spawned by the router itself (claude -p inside a protocol) get no routing block
+if [ -n "$AI_ROUTER_CHILD" ]; then
+  exit 0
+fi
+
 if [ -z "$PROMPT" ]; then
   exit 0
 fi

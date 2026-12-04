@@ -1,100 +1,73 @@
-# ai-router
+# ai-router v2.1 — Claude ⇄ Codex
 
-A CLI that routes AI tasks to **Codex** or **Claude** based on task complexity and intent, automatically picking the right Claude model per task type.
+Routes every task to a **protocol** in which Claude and Codex check each other, and picks the
+model + reasoning effort for every role. Both run on their subscriptions (Claude plan, ChatGPT
+plan) — no API keys. Design and research: [`docs/ARCHITECTURE-v2.md`](docs/ARCHITECTURE-v2.md).
 
-## How it works
+## Protocols
 
-Every task is scored (0–100) and its intent is detected. Intent always wins over the score — if a task matches a known pattern, it goes straight to the right model.
+| Protocol | What happens | Chosen for |
+|---|---|---|
+| `solo` | one agent, cheapest tier that fits | questions, easy edits, writing tests |
+| `verify` | spec → Codex implements → **Claude writes tests blind from the spec** → run → fix loop (escalating) → cross-family review if ≥ 30 lines / ≥ 2 files / risky paths / high stakes | code changes |
+| `dual` | both answer **independently** → agree ⇒ merged answer; disagree ⇒ **cross-exam**: evidence-only critiques, a side may change only on new evidence, stop at evidence saturation (≤ 3 rounds) → both families judge, each twice with A/B swapped; split verdict ⇒ you decide | decisions, plans, trade-offs |
+| `bake-off` | both implement in worktrees, same tests decide | designed, not built yet |
 
-### Intent → model mapping
+Quota policy: near the limit a side only reviews (one effort lower); out of quota → the other
+side works alone and the run is marked **UNVERIFIED**; high stakes without a cross-check → asks you.
 
-| Intent | Keywords | Model |
-|--------|----------|-------|
-| `plan` | plan, design, architect, strategy, roadmap… | `claude-opus-5-5` |
-| `security` | security, encrypt, auth, vulnerability, audit… | `claude-opus-5-5` |
-| `develop` | implement, build, create, feature, endpoint… | `claude-sonnet-5-5` |
-| `debug` | debug, broken, not working, crash, error… | `claude-sonnet-5-5` |
-| `test` | unit test, spec, coverage, mock, fixture… | `claude-haiku-5-5` |
-| `explain` | explain, how does, summarize, overview… | `claude-haiku-5-5` |
-| `edit` | rename, format, refactor, typo, cleanup… | `claude-haiku-5-5` |
+## Models (always newest)
 
-When no intent is detected, the score decides:
-
-| Score | Model |
-|-------|-------|
-| ≥ 80 | `claude-opus-5-5` |
-| 60–79 | `claude-sonnet-5-5` |
-| < threshold | Codex |
-
-### Load-shedding
-
-Set Claude's context usage to raise the Codex threshold and shed load:
-
-| Claude load | Threshold (score < X → Codex) |
-|-------------|-------------------------------|
-| < 80% | 40 (normal) |
-| ≥ 80% | 60 (Codex handles medium tasks) |
-| ≥ 90% | 80 (almost everything → Codex) |
-
-## Installation
-
-Requires `codex` and `claude` CLIs to be installed and authenticated.
-
-```bash
-git clone https://github.com/bike7510-boop/ai-router ~/.ai-router
-cd ~/.ai-router
-npm install
-chmod +x ai.js
-```
-
-Add to your shell config (`~/.zshrc` or `~/.bashrc`):
-
-```bash
-export PATH="$HOME/.ai-router:$PATH"
-```
+- **Claude**: CLI aliases `opus` / `sonnet` / `haiku` (Claude Code resolves them to the newest model) + `--effort`.
+- **Codex**: `sync-models.js` runs daily from the hook: upgrades `@openai/codex`, reads
+  `codex debug models`, maps families to tiers (astra → frontier, sol → standard, terra →
+  efficient, luna → fast) → `models.json`; changes logged to `models-changelog.md`.
+- Size = stakes × difficulty → tier (fast / standard / frontier) + effort; escalation raises
+  effort first, then the tier.
 
 ## Usage
 
 ```bash
-ai "your task"                  # auto-route
-ai --codex  "..."               # force Codex
-ai --claude "..."               # force Claude
-ai --dry    "..."               # show routing decision only, don't run
-ai --status                     # show current load + model table
-ai --set-load 85                # tell router Claude is at 85% context usage
+ai "task"                        # plan + run
+ai --dry "task"                  # plan only (what the Claude Code hook prints)
+ai --solo | --verify | --dual "task"
+ai --codex | --claude "task"     # who leads (solo by default)
+ai --tier frontier --effort high "task"
+ai --verify --test "npm test" --cwd ~/proj "task"
+ai --status                      # models, quota
+ai --stats                       # per protocol: how often the partner changed the result
+ai --sync                        # refresh models now
+ai --set-load 85                 # Claude load (v1 load-shedding)
 ```
 
-### Examples
+Every run is recorded in `runs/<date>-<slug>/` (task, spec, drafts, critiques, tests, verdict,
+metrics) — the data for a learned router later.
+
+## Setup
 
 ```bash
-ai "debug why the API returns 500 on POST /users"
-# → CLAUDE  →  claude-sonnet-5-5  [debug]
-
-ai "plan the architecture for a multi-tenant SaaS platform"
-# → CLAUDE  →  claude-opus-5-5  [plan]
-
-ai "rename variable userObj to user in auth.ts"
-# → CODEX  (score 20/100 < 40, no intent)
-
-ai --set-load 90
-ai "add error handling to fetchUser"
-# → CODEX  ⚡ Claude at 90% — threshold raised to 80
+git clone https://github.com/bike7510-boop/ai-router ~/.ai-router
+codex login                                        # ChatGPT plan
+claude mcp add codex -s user -- codex mcp-server   # Codex as a tool inside Claude Code
+node ~/.ai-router/sync-models.js
+cd ~/.ai-router && node --test                     # unit tests, no model calls (stub agents)
 ```
 
-## Load management
-
-```bash
-ai --set-load 85   # Claude at 85% → threshold raises to 60
-ai --set-load 92   # Claude at 92% → threshold raises to 80
-ai --set-load 0    # back to normal
-```
-
-Load value persists in `~/.ai-router/claude-load` across sessions.
+Claude Code hook (`~/.claude/settings.json` → `UserPromptSubmit`): `~/.ai-router/hook.sh`.
+Runs spawned by the router set `AI_ROUTER_CHILD=1`, which silences the hook inside them.
 
 ## Files
 
-| File | Purpose |
-|------|---------|
-| `ai.js` | Main router script |
-| `claude-load` | Persisted Claude context usage (0–100) |
-| `hook.sh` | Shell hook for Claude Code integration |
+| Path | Purpose |
+|---|---|
+| `ai.js` | CLI |
+| `lib/classify.js` | intent, kind, stakes, difficulty |
+| `lib/models.js` | tiers × effort, escalation |
+| `lib/protocols.js` | solo / verify / dual / cross-exam / judge |
+| `lib/agents.js` | headless Codex + Claude adapters |
+| `lib/verify.js` | test detection/runs, diff size |
+| `lib/quota.js` | usage-limit state |
+| `lib/schemas.js` | critique / revision / compare / judge JSON schemas |
+| `lib/record.js` | run records + stats |
+| `sync-models.js` | daily model + CLI refresh |
+| `hook.sh` | Claude Code hook |

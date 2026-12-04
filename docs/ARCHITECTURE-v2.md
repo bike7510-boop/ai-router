@@ -1,6 +1,6 @@
 # ai-router v2.1 — Claude ⇄ Codex: verify, then challenge
 
-**Status:** proposal, revised 2026-12-04 after a literature + product review (sources at the end).
+**Status:** built 2026-12-04 (solo, verify, dual + cross-exam, swapped cross-family judging; bake-off still planned). Revised after a literature + product review (sources at the end).
 v1 (`ai.js`) picks ONE agent per task by keyword score. v2 makes two models from different labs
 check each other. v2.1 changes *how*: the research says naive multi-round debate mostly buys
 what a vote would, and can make answers worse — so the design leans on **independent work,
@@ -129,7 +129,21 @@ pass/fail, flips, did the second family change the outcome, did you accept it).
 `ai --stats` shows per-protocol value; after ~200 runs, fit a small learned router on these
 features (RouteLLM-style) and keep the regex classifier only as a cold-start fallback.
 
-## 9. Build plan
+## 9. Decisions taken (2026-12-04)
+
+1. **Judge** — verification first; otherwise both families judge, each twice with A/B swapped;
+   only a consistent unanimous verdict stands, else the human decides (no single-family judge:
+   self-preference bias).
+2. **Review** — automatic tests on every code change; cross-family review at ≥ 30 lines or
+   ≥ 2 files, risky paths (auth, payments, migrations, deploy, secrets…) or high stakes.
+3. **Quota** — near limit: reviewer-only, one effort lower; out: the other side solo, run marked
+   UNVERIFIED; high stakes without a cross-check: ask instead of silently skipping.
+
+Implementation notes: `claude -p --permission-mode plan` overrides the chosen model, so
+read-only Claude runs disallow Edit/Write/NotebookEdit/Bash instead; `--mcp-config` is
+variadic, so the prompt goes first; child runs set `AI_ROUTER_CHILD=1` to silence the hook.
+
+## 10. Build plan
 
 1. ✅ Codex CLI 0.174 + `sync-models.js` + daily hook refresh + Codex MCP in Claude Code.
 2. `codex login` (expired token), smoke-test both bridges.

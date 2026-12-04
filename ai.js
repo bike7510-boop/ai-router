@@ -1,302 +1,137 @@
 #!/usr/bin/env node
 /**
- * ai — Orchestrator that routes tasks to Codex or Claude based on complexity
- *      and task intent, picking the right Claude model per process type.
+ * ai — Claude ⇄ Codex router v2.1: picks a PROTOCOL (how the two check each other) and the
+ * model + reasoning effort for every role. Design: docs/ARCHITECTURE-v2.md.
  *
- * Intent → model mapping:
- *   plan     / strategy / architecture → opus-5-5      (highest reasoning)
- *   security / crypto / audit          → opus-5-5      (high stakes)
- *   develop  / implement / build       → sonnet-5-5    (strong coder)
- *   debug    / investigate / trace     → sonnet-5-5    (reasoning + code)
- *   test     / spec / coverage         → haiku-5-5     (structured, cheap)
- *   explain  / analyse / summarize     → haiku-5-5     (fast read)
- *   edit     / rename / format / typo  → haiku-5-5     (cheapest)
- *   (no intent detected, fallback)     → score-based (haiku / sonnet / opus)
- *
- * Load-shedding thresholds:
- *   Claude < 80% → threshold 40   (normal)
- *   Claude ≥ 80% → threshold 60   (Codex picks up medium tasks)
- *   Claude ≥ 90% → threshold 80   (almost everything → Codex)
- *
- * Usage:
- *   ai "your task"                 → auto-route
- *   ai --codex  "..."              → force Codex
- *   ai --claude "..."              → force Claude
- *   ai --dry    "..."              → show routing decision only
- *   ai --set-load 85               → tell router Claude is at 85% context usage
- *   ai --status                    → show current load + model table
+ *   ai "task"                       plan + run (protocol chosen by stakes × difficulty × kind)
+ *   ai --dry "task"                 show the plan only (this is what the Claude Code hook prints)
+ *   ai --solo|--verify|--dual "…"   force a protocol
+ *   ai --codex|--claude "…"         force who leads (with --solo: only that agent)
+ *   ai --tier fast|standard|frontier --effort low|medium|high|xhigh "…"
+ *   ai --test "npm test" --cwd DIR  test command / working directory for --verify
+ *   ai --force                      run high-stakes work even if no cross-check is possible
+ *   ai --status                     models, quota, thresholds
+ *   ai --stats                      does the second model change outcomes? (from runs/)
+ *   ai --set-load 85                Claude context load (v1 load-shedding, still honoured)
+ *   ai --sync                       refresh models.json now (normally daily from the hook)
  */
+import { execFileSync } from 'child_process';
+import { join, dirname } from 'path';
+import { fileURLToPath } from 'url';
+import { assess } from './lib/classify.js';
+import { loadModels, label } from './lib/models.js';
+import { status as quotaStatus, setClaudeLoad, claudeLoad } from './lib/quota.js';
+import { planRun, execute, sessionHint } from './lib/protocols.js';
+import { run } from './lib/agents.js';
+import { detectTestCommand, runTests, diffStat, diffText } from './lib/verify.js';
+import { createRun, allMetrics } from './lib/record.js';
 
-// ── Model map — update IDs here when new versions drop ───────────────────────
-const MODELS = {
-  // Process-based (intent takes priority over score)
-  plan:     "claude-opus-5-5",    // planning, architecture, strategy
-  security: "claude-opus-5-5",    // security, crypto, audits — high stakes
-  develop:  "claude-sonnet-5-5",  // implement, build, create new features
-  debug:    "claude-sonnet-5-5",  // debugging, investigation, root-cause
-  test:     "claude-haiku-5-5",   // unit tests, specs, coverage, mocks
-  explain:  "claude-haiku-5-5",   // explanations, analysis, summaries
-  edit:     "claude-haiku-5-5",   // rename, format, small fixes, typos
-  // Score-based fallbacks (when no intent detected)
-  high:     "claude-opus-5-5",    // score ≥ 80 — opus handles general complexity
-  mid:      "claude-sonnet-5-5",  // score 60–79
-  low:      "claude-haiku-5-5",   // score < 60 (but above threshold)
-};
-
-import { execFileSync, execSync } from "child_process";
-import { readFileSync, writeFileSync, existsSync } from "fs";
-import { join } from "path";
-import { homedir } from "os";
-
-const LOAD_FILE   = join(homedir(), ".ai-router", "claude-load");
-
-// ── Claude load helpers ───────────────────────────────────────────────────────
-
-function readLoad() {
-  if (!existsSync(LOAD_FILE)) return 0;
-  const val = parseInt(readFileSync(LOAD_FILE, "utf8").trim(), 10);
-  return isNaN(val) ? 0 : Math.max(0, Math.min(100, val));
+const HERE = dirname(fileURLToPath(import.meta.url));
+const argv = process.argv.slice(2);
+const opts = {};
+const words = [];
+let dry = false;
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === '--dry') dry = true;
+  else if (['--solo', '--verify', '--dual', '--bake-off'].includes(a)) opts.protocol = a.slice(2);
+  else if (a === '--codex' || a === '--claude') { opts.family = a.slice(2); opts.protocol = opts.protocol || 'solo'; }
+  else if (a === '--tier') opts.tier = argv[++i];
+  else if (a === '--effort') opts.effort = argv[++i];
+  else if (a === '--test') opts.test = argv[++i];
+  else if (a === '--cwd') opts.cwd = argv[++i];
+  else if (a === '--force') opts.force = true;
+  else if (a === '--status') opts.cmd = 'status';
+  else if (a === '--stats') opts.cmd = 'stats';
+  else if (a === '--sync') opts.cmd = 'sync';
+  else if (a === '--set-load') { opts.cmd = 'set-load'; opts.load = parseInt(argv[++i], 10); }
+  else words.push(a);
 }
+const line = s => console.log(`│  ${s}`);
+const box = (title, body) => { console.log(`\n┌─ ${title} ${'─'.repeat(Math.max(2, 46 - title.length))}`); body(); console.log(`└${'─'.repeat(50)}\n`); };
 
-function writeLoad(pct) {
-  writeFileSync(LOAD_FILE, String(pct), "utf8");
+// ── commands ────────────────────────────────────────────────────────────────
+if (opts.cmd === 'set-load') {
+  if (isNaN(opts.load) || opts.load < 0 || opts.load > 100) { console.error('Usage: ai --set-load <0-100>'); process.exit(1); }
+  setClaudeLoad(opts.load);
+  box('AI Router — Claude load', () => line(`${opts.load}% → claude ${quotaStatus('claude')}`));
+  process.exit(0);
 }
-
-function thresholdForLoad(load) {
-  if (load >= 90) return 80;   // near full — only very complex tasks reach Claude
-  if (load >= 80) return 60;   // high load — Codex handles medium tasks too
-  return 40;                   // normal
+if (opts.cmd === 'sync') {
+  execFileSync('node', [join(HERE, 'sync-models.js')], { stdio: 'inherit' });
+  process.exit(0);
 }
-
-function loadLabel(load) {
-  if (load >= 90) return "CRITICAL (≥90%)";
-  if (load >= 80) return "HIGH (≥80%)";
-  return "NORMAL";
+if (opts.cmd === 'status') {
+  const M = loadModels();
+  box('AI Router v2.1 — Status', () => {
+    line(`models.json: ${M.updatedAt || 'fallback'}  (codex CLI ${M.codex?.cliVersion || '?'}, claude CLI ${M.claude?.cliVersion || '?'})`);
+    line(`codex  tiers: ${Object.entries(M.codex?.tiers || {}).map(([k, v]) => `${k}=${v}`).join('  ')}`);
+    line(`claude tiers: ${Object.entries(M.claude?.tiers || {}).map(([k, v]) => `${k}=${v}`).join('  ')}  (aliases → newest)`);
+    line(`quota: codex ${quotaStatus('codex')} · claude ${quotaStatus('claude')} (load ${claudeLoad()}%)`);
+    line('protocols: solo · verify (code) · dual → cross-exam (decisions) · bake-off (planned)');
+    line('review threshold: ≥30 lines or ≥2 files or risky paths or high stakes');
+  });
+  process.exit(0);
 }
-
-// ── Intent detector ───────────────────────────────────────────────────────────
-
-const INTENT_PATTERNS = {
-  // Priority order (highest → lowest): plan > security > debug > develop > test > explain > edit
-  plan:     /\b(plan|design|architect|brainstorm|strategy|roadmap|outline|structure|organiz|scaffold|system design|high.?level)\b/i,
-  security: /\b(security|encrypt|decrypt|auth(?:entication|oriz)?|vulnerabilit|threat|attack|ecdh|tls|aes|csrf|xss|injection|audit|pentest|harden|zero.?trust|rbac)\b/i,
-  debug:    /\b(debug|why (is|does|isn.t|doesn.t)|broken|not work(?:ing)?|doesn.t work|failing|crash(?:ing)?|error|investigate|trace|root cause|symptom|regression|flaky)\b/i,
-  develop:  /\b(implement|build|create|develop|write (a |the )?(feature|endpoint|service|component|module|class|function|api)|add (a |the )?(feature|route|handler|middleware)|integrate|wire up|connect)\b/i,
-  test:     /\b(unit tests?|integration tests?|e2e tests?|test for|write (a |the )?tests?|specs?|coverage|mock|stub|fixture|assert|snapshot)\b/i,
-  explain:  /\b(explain|how does|what (is|does|are)|understand|analyse|analyze|overview|summarize|describe|clarify|walk me through|tell me about)\b/i,
-  edit:     /\b(rename|change|update|remove|delete|insert|set|replace|convert|refactor|extract|move|split|merge|cleanup|simplify|format|lint|typo|comment|docstring|fix (a )?(typo|comment|name|variable))\b/i,
-};
-
-/**
- * Detect the primary intent of a task string.
- * Returns the first matching intent key, or null if none match.
- * Priority order: plan > security > debug > develop > test > explain > edit
- */
-function detectIntent(task) {
-  for (const [intent, pattern] of Object.entries(INTENT_PATTERNS)) {
-    if (pattern.test(task)) return intent;
-  }
-  return null;
-}
-
-/**
- * Pick the Claude model for a task.
- * Intent takes priority; score-based fallback when intent is ambiguous.
- */
-function claudeModel(task, s) {
-  const intent = detectIntent(task);
-  if (intent === "plan")     return { model: MODELS.plan,      intent };
-  if (intent === "security") return { model: MODELS.security, intent };
-  if (intent === "debug")    return { model: MODELS.debug,    intent };
-  if (intent === "develop")  return { model: MODELS.develop,  intent };
-  if (intent === "test")     return { model: MODELS.test,     intent };
-  if (intent === "explain")  return { model: MODELS.explain,  intent };
-  if (intent === "edit")     return { model: MODELS.edit,     intent };
-  // fallback: score bands
-  const model = s >= 80 ? MODELS.high : s >= 60 ? MODELS.mid : MODELS.low;
-  return { model, intent: null };
-}
-
-// ── Complexity scorer ─────────────────────────────────────────────────────────
-
-const COMPLEX_PATTERNS = [
-  // Intent: understand, plan, analyse
-  /\b(why|how does|explain|understand|analyse|analyze|brainstorm|design|architect|plan|strategy)\b/i,
-  // Scope: whole system, many files
-  /\b(refactor|rewrite|migrate|reorgani[sz]e|across|system|all files?)\b/i,
-  // Debugging unknown issues
-  /\b(debug|broken|not work|doesn.t work|failing|crash|error|issue|investigate)\b/i,
-  // Security / crypto
-  /\b(security|encrypt|decrypt|auth|vulnerabilit|threat|attack|ecdh|tls|aes)\b/i,
-  // Open-ended / soft
-  /\b(best (way|practice)|should (i|we)|what (if|about)|trade.?off|compare|vs\.?|pros? and cons?)\b/i,
-  // Multi-step
-  /\b(first .* then|step[- ]by[- ]step|and (also|then)|multiple)\b/i,
-];
-
-const SIMPLE_PATTERNS = [
-  // Narrow scope
-  /\b(add|fix|rename|change|update|remove|delete|insert|set|replace|convert)\b/i,
-  // File-local
-  /\b(function|variable|parameter|field|method|class|import|type|interface|const|let|var)\b/i,
-  // Tests / formatting
-  /\b(unit test|test for|format|lint|typo|comment|docstring|log (line|statement))\b/i,
-  // Short task marker
-  /^.{0,60}$/,
-];
-
-function score(task) {
-  let s = 50;
-  for (const p of COMPLEX_PATTERNS) if (p.test(task)) s += 12;
-  for (const p of SIMPLE_PATTERNS)  if (p.test(task)) s -= 10;
-  if (task.length > 200) s += 15;
-  if (task.length > 100) s += 8;
-  if (task.length < 60)  s -= 10;
-  return Math.max(0, Math.min(100, s));
-}
-
-// ── CLI arg parsing ───────────────────────────────────────────────────────────
-
-const args = process.argv.slice(2);
-
-let forceCodex   = false;
-let forceClaude  = false;
-let dryRun       = false;
-let setLoad      = null;
-let showStatus   = false;
-const taskParts  = [];
-
-for (let i = 0; i < args.length; i++) {
-  const arg = args[i];
-  if (arg === "--codex")      { forceCodex  = true;  continue; }
-  if (arg === "--claude")     { forceClaude = true;  continue; }
-  if (arg === "--dry")        { dryRun      = true;  continue; }
-  if (arg === "--status")     { showStatus  = true;  continue; }
-  if (arg === "--set-load")   { setLoad = parseInt(args[++i], 10); continue; }
-  taskParts.push(arg);
-}
-
-// ── --set-load ────────────────────────────────────────────────────────────────
-
-if (setLoad !== null) {
-  if (isNaN(setLoad) || setLoad < 0 || setLoad > 100) {
-    console.error("Usage: ai --set-load <0-100>");
-    process.exit(1);
-  }
-  writeLoad(setLoad);
-  const threshold = thresholdForLoad(setLoad);
-  console.log(`\n┌─ AI Router — Claude load updated ────────────────`);
-  console.log(`│  Claude usage: ${setLoad}%  [${loadLabel(setLoad)}]`);
-  console.log(`│  Threshold:    ${threshold}  (score < ${threshold} → Codex)`);
-  console.log(`└──────────────────────────────────────────────────\n`);
+if (opts.cmd === 'stats') {
+  const m = allMetrics();
+  box(`AI Router — ${m.length} runs`, () => {
+    const by = {};
+    for (const r of m) (by[r.protocol] ||= []).push(r);
+    for (const [p, rs] of Object.entries(by)) {
+      const changed = rs.filter(r => r.changedByPartner).length;
+      const avgMs = Math.round(rs.reduce((a, r) => a + (r.ms || 0), 0) / rs.length / 1000);
+      const outcomes = rs.reduce((o, r) => ((o[r.outcome] = (o[r.outcome] || 0) + 1), o), {});
+      line(`${p.padEnd(9)} ${String(rs.length).padStart(3)} runs · partner changed the result in ${Math.round(100 * changed / rs.length)}% · avg ${avgMs}s · ${JSON.stringify(outcomes)}`);
+    }
+    if (!m.length) line('no runs yet');
+  });
   process.exit(0);
 }
 
-// ── --status ──────────────────────────────────────────────────────────────────
-
-if (showStatus) {
-  const load      = readLoad();
-  const threshold = thresholdForLoad(load);
-  console.log(`\n┌─ AI Router — Status ──────────────────────────────`);
-  console.log(`│  Claude usage: ${load}%  [${loadLabel(load)}]`);
-  console.log(`│  Threshold:    ${threshold}  (score < ${threshold} → Codex)`);
-  console.log(`│`);
-  console.log(`│  Intent-based routing (takes priority over score):`);
-  console.log(`│    plan     → ${MODELS.plan}`);
-  console.log(`│    security → ${MODELS.security}`);
-  console.log(`│    debug    → ${MODELS.debug}`);
-  console.log(`│    develop  → ${MODELS.develop}`);
-  console.log(`│    test     → ${MODELS.test}`);
-  console.log(`│    explain  → ${MODELS.explain}`);
-  console.log(`│    edit     → ${MODELS.edit}`);
-  console.log(`│`);
-  console.log(`│  Score fallback (no intent detected):`);
-  console.log(`│    score ≥ 80  → ${MODELS.high}`);
-  console.log(`│    score 60–79 → ${MODELS.mid}`);
-  console.log(`│    score < 60  → ${MODELS.low}`);
-  console.log(`│`);
-  console.log(`│  Update with: ai --set-load <0-100>`);
-  console.log(`└──────────────────────────────────────────────────\n`);
-  process.exit(0);
-}
-
-// ── Require a task ────────────────────────────────────────────────────────────
-
-const task = taskParts.join(" ").trim();
-
+const task = words.join(' ').trim();
 if (!task) {
-  console.error(`
-ai — AI task router (Codex vs Claude)
-
-Usage:
-  ai "your task here"
-  ai --codex  "force codex"
-  ai --claude "force claude"
-  ai --dry    "show routing only, don't run"
-  ai --set-load 85     set Claude context usage (0-100)
-  ai --status          show current load + threshold
-  `);
+  console.error('Usage: ai [--dry] [--solo|--verify|--dual] [--codex|--claude] [--tier T] [--effort E] "task"   (ai --status, --stats)');
   process.exit(1);
 }
 
-// ── Route ─────────────────────────────────────────────────────────────────────
+// ── plan ────────────────────────────────────────────────────────────────────
+const a = assess(task);
+const p = planRun(a, opts);
+const R = p.roles;
+const who = p.protocol === 'verify'
+  ? `implement ${label(R.implementer)} · tests+review ${label(R.tester)}${R.planner ? ` · spec ${label(R.planner)}` : ''}`
+  : p.protocol === 'dual'
+    ? `A ${label(R.a)} ⇄ B ${label(R.b)} · judges ${R.judges.map(label).join(' + ')}`
+    : label(R.lead);
 
-const load      = readLoad();
-const THRESHOLD = thresholdForLoad(load);
-const loadNote  = load >= 80 ? `  ⚡ Claude at ${load}% — threshold lowered to ${THRESHOLD}` : "";
+box('AI Router v2.1', () => {
+  line(`Task:     ${task.slice(0, 70)}${task.length > 70 ? '…' : ''}`);
+  line(`Protocol: ${p.protocol.toUpperCase()}${p.unverified ? ' (UNVERIFIED — partner out of quota)' : ''}  · ${a.kind} · stakes ${a.stakes} · difficulty ${a.difficulty}${a.intent ? ` · ${a.intent}` : ''}`);
+  line(`Roles:    ${who}`);
+  line(`Session:  ${sessionHint(p)}`);
+});
+if (dry) process.exit(0);
 
-let tool;
-let reason;
-let model  = null;   // only set when routing to Claude
-let intent = null;
-
-const s = score(task);
-
-if (forceCodex) {
-  tool   = "codex";
-  reason = "forced via --codex";
-} else if (forceClaude) {
-  tool   = "claude";
-  ({ model, intent } = claudeModel(task, s));
-  reason = `forced via --claude`;
-} else {
-  // Intent always wins — a detected process type overrides the score threshold.
-  // Score-based Codex fallback only applies when no intent is found.
-  const detectedIntent = detectIntent(task);
-  if (detectedIntent) {
-    tool   = "claude";
-    ({ model, intent } = claudeModel(task, s));
-    reason = `intent:${detectedIntent} (score ${s}/100)`;
-  } else if (s >= THRESHOLD) {
-    tool   = "claude";
-    ({ model, intent } = claudeModel(task, s));
-    reason = `score ${s}/100 ≥ ${THRESHOLD}`;
-  } else {
-    tool   = "codex";
-    reason = `score ${s}/100 < ${THRESHOLD}, no intent`;
-  }
-}
-
-const intentLabel = intent ? `  [${intent}]` : "";
-console.log(`\n┌─ AI Router ──────────────────────────────────────`);
-console.log(`│  Task:   ${task.slice(0, 72)}${task.length > 72 ? "…" : ""}`);
-console.log(`│  Route:  ${tool.toUpperCase()}${model ? `  →  ${model}` : ""}${intentLabel}  (${reason})`);
-if (loadNote) console.log(`│ ${loadNote}`);
-console.log(`└──────────────────────────────────────────────────\n`);
-
-if (dryRun) process.exit(0);
-
-// ── Execute ───────────────────────────────────────────────────────────────────
-
-const cmd  = tool === "codex" ? "codex" : "claude";
-const argv = tool === "codex"
-  ? ["exec", "--sandbox", "workspace-write", task]
-  : ["--model", model, task];
-
+// ── run ─────────────────────────────────────────────────────────────────────
+const cwd = opts.cwd || process.cwd();
+const rec = createRun(task, { protocol: p.protocol, ...a, tier: p.tier, effort: p.effort, unverified: p.unverified });
+const deps = { run, cwd, testCommand: opts.test, detectTests: detectTestCommand, runTests, diffStat, diffText };
 try {
-  execFileSync(cmd, argv, { stdio: "inherit" });
+  const res = await execute(task, p, deps, rec);
+  const m = rec.finish({ ...res, answer: undefined, alternatives: undefined });
+  box(`Result — ${res.outcome}`, () => {
+    if (res.question) line(`QUESTION: ${res.question}`);
+    if (res.tests !== undefined && res.tests !== null) line(`tests (${res.testCommand}): ${res.tests ? 'pass' : 'FAIL'} after ${res.fixes} fix round(s)`);
+    if (res.reviewed) line(`cross-review: ${res.review || 'n/a'}`);
+    if (res.verdict) line(`judges: ${res.verdict.consistent ? `unanimous → ${res.verdict.winner}` : 'split → your call'}; flips ${res.flips}, rounds ${res.rounds}`);
+    if (res.verdict?.open_disagreements?.length) line(`open: ${res.verdict.open_disagreements.slice(0, 3).join(' | ')}`);
+    line(`${m.calls} calls · ${Math.round(m.ms / 1000)}s · record: ${rec.dir}`);
+  });
+  if (res.answer) console.log(res.answer);
+  if (res.alternatives) console.log(`\n=== A ===\n${res.alternatives.a}\n\n=== B ===\n${res.alternatives.b}`);
 } catch (e) {
-  if (e.status) process.exit(e.status);
-  console.error(e.message);
+  rec.finish({ outcome: 'error', error: e.message });
+  console.error(`✖ ${e.message}${e.limited ? `  (${e.family} hit its usage limit — marked out for 60 min; rerun to route around it)` : ''}`);
   process.exit(1);
 }
