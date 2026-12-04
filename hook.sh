@@ -1,0 +1,26 @@
+#!/bin/bash
+# Claude Code UserPromptSubmit hook
+# Claude Code pipes hook data as JSON on stdin.
+# Shape: { "session_id": "...", "transcript_path": "...", "prompt": "..." }
+
+PROMPT=$(node -e "
+  let d = '';
+  process.stdin.on('data', c => d += c);
+  process.stdin.on('end', () => {
+    try {
+      const o = JSON.parse(d);
+      const p = o.prompt || o.message || o.userMessage || o.content || '';
+      process.stdout.write(typeof p === 'string' ? p : JSON.stringify(p));
+    } catch { process.stdout.write(''); }
+  });
+" 2>/dev/null)
+
+if [ -z "$PROMPT" ]; then
+  exit 0
+fi
+
+# keep models.json current: at most once a day, in the background, never blocks the prompt
+( node /Users/andrejbetak/.ai-router/sync-models.js --if-stale >/dev/null 2>&1 & ) 2>/dev/null
+
+node /Users/andrejbetak/.ai-router/ai.js --dry "$PROMPT" 2>/dev/null
+exit 0

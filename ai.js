@@ -4,13 +4,13 @@
  *      and task intent, picking the right Claude model per process type.
  *
  * Intent → model mapping:
- *   plan     / strategy / architecture → opus-5     (highest reasoning)
- *   security / crypto / audit          → opus-5     (high stakes)
- *   develop  / implement / build       → sonnet-5   (strong coder)
- *   debug    / investigate / trace     → sonnet-5   (reasoning + code)
- *   test     / spec / coverage         → haiku-4-5  (structured, cheap)
- *   explain  / analyse / summarize     → haiku-4-5  (fast read)
- *   edit     / rename / format / typo  → haiku-4-5  (cheapest)
+ *   plan     / strategy / architecture → opus-5-5      (highest reasoning)
+ *   security / crypto / audit          → opus-5-5      (high stakes)
+ *   develop  / implement / build       → sonnet-5-5    (strong coder)
+ *   debug    / investigate / trace     → sonnet-5-5    (reasoning + code)
+ *   test     / spec / coverage         → haiku-5-5     (structured, cheap)
+ *   explain  / analyse / summarize     → haiku-5-5     (fast read)
+ *   edit     / rename / format / typo  → haiku-5-5     (cheapest)
  *   (no intent detected, fallback)     → score-based (haiku / sonnet / opus)
  *
  * Load-shedding thresholds:
@@ -30,17 +30,17 @@
 // ── Model map — update IDs here when new versions drop ───────────────────────
 const MODELS = {
   // Process-based (intent takes priority over score)
-  plan:     "claude-opus-5",               // planning, architecture, strategy
-  security: "claude-opus-5",              // security, crypto, audits — high stakes
-  develop:  "claude-sonnet-5",            // implement, build, create new features
-  debug:    "claude-sonnet-5",            // debugging, investigation, root-cause
-  test:     "claude-haiku-4-5-20251001",  // unit tests, specs, coverage, mocks
-  explain:  "claude-haiku-4-5-20251001",  // explanations, analysis, summaries
-  edit:     "claude-haiku-4-5-20251001",  // rename, format, small fixes, typos
+  plan:     "claude-opus-5-5",    // planning, architecture, strategy
+  security: "claude-opus-5-5",    // security, crypto, audits — high stakes
+  develop:  "claude-sonnet-5-5",  // implement, build, create new features
+  debug:    "claude-sonnet-5-5",  // debugging, investigation, root-cause
+  test:     "claude-haiku-5-5",   // unit tests, specs, coverage, mocks
+  explain:  "claude-haiku-5-5",   // explanations, analysis, summaries
+  edit:     "claude-haiku-5-5",   // rename, format, small fixes, typos
   // Score-based fallbacks (when no intent detected)
-  high:     "claude-opus-5",              // score ≥ 80 — opus handles general complexity
-  mid:      "claude-sonnet-5",            // score 60–79
-  low:      "claude-haiku-4-5-20251001",  // score < 60 (but above threshold)
+  high:     "claude-opus-5-5",    // score ≥ 80 — opus handles general complexity
+  mid:      "claude-sonnet-5-5",  // score 60–79
+  low:      "claude-haiku-5-5",   // score < 60 (but above threshold)
 };
 
 import { execFileSync, execSync } from "child_process";

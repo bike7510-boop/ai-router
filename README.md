@@ -10,20 +10,20 @@ Every task is scored (0–100) and its intent is detected. Intent always wins ov
 
 | Intent | Keywords | Model |
 |--------|----------|-------|
-| `plan` | plan, design, architect, strategy, roadmap… | `claude-opus-5` |
-| `security` | security, encrypt, auth, vulnerability, audit… | `claude-opus-5` |
-| `develop` | implement, build, create, feature, endpoint… | `claude-sonnet-5` |
-| `debug` | debug, broken, not working, crash, error… | `claude-sonnet-5` |
-| `test` | unit test, spec, coverage, mock, fixture… | `claude-haiku-4-5` |
-| `explain` | explain, how does, summarize, overview… | `claude-haiku-4-5` |
-| `edit` | rename, format, refactor, typo, cleanup… | `claude-haiku-4-5` |
+| `plan` | plan, design, architect, strategy, roadmap… | `claude-opus-5-5` |
+| `security` | security, encrypt, auth, vulnerability, audit… | `claude-opus-5-5` |
+| `develop` | implement, build, create, feature, endpoint… | `claude-sonnet-5-5` |
+| `debug` | debug, broken, not working, crash, error… | `claude-sonnet-5-5` |
+| `test` | unit test, spec, coverage, mock, fixture… | `claude-haiku-5-5` |
+| `explain` | explain, how does, summarize, overview… | `claude-haiku-5-5` |
+| `edit` | rename, format, refactor, typo, cleanup… | `claude-haiku-5-5` |
 
 When no intent is detected, the score decides:
 
 | Score | Model |
 |-------|-------|
-| ≥ 80 | `claude-opus-5` |
-| 60–79 | `claude-sonnet-5` |
+| ≥ 80 | `claude-opus-5-5` |
+| 60–79 | `claude-sonnet-5-5` |
 | < threshold | Codex |
 
 ### Load-shedding
@@ -68,10 +68,10 @@ ai --set-load 85                # tell router Claude is at 85% context usage
 
 ```bash
 ai "debug why the API returns 500 on POST /users"
-# → CLAUDE  →  claude-sonnet-5  [debug]
+# → CLAUDE  →  claude-sonnet-5-5  [debug]
 
 ai "plan the architecture for a multi-tenant SaaS platform"
-# → CLAUDE  →  claude-opus-5  [plan]
+# → CLAUDE  →  claude-opus-5-5  [plan]
 
 ai "rename variable userObj to user in auth.ts"
 # → CODEX  (score 20/100 < 40, no intent)
