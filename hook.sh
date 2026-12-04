@@ -24,6 +24,11 @@ if [ -z "$PROMPT" ]; then
   exit 0
 fi
 
+# harness events (background task finished, system notices) aren't tasks — don't route them
+case "$PROMPT" in
+  "<task-notification>"*|"<system-reminder>"*|*"[SYSTEM NOTIFICATION"*) exit 0 ;;
+esac
+
 # keep models.json current: at most once a day, in the background, never blocks the prompt
 ( node /Users/andrejbetak/.ai-router/sync-models.js --if-stale >/dev/null 2>&1 & ) 2>/dev/null
 
