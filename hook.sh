@@ -31,6 +31,11 @@ esac
 
 # keep models.json current: at most once a day, in the background, never blocks the prompt
 ( node /Users/andrejbetak/.ai-router/sync-models.js --if-stale >/dev/null 2>&1 & ) 2>/dev/null
+# plan usage of both subscriptions (0 tokens): refresh at most every 10 minutes, in the background
+U=/Users/andrejbetak/.ai-router/usage.json
+if [ ! -f "$U" ] || [ -n "$(find "$U" -mmin +10 2>/dev/null)" ]; then
+  ( node /Users/andrejbetak/.ai-router/ai.js --usage-refresh >/dev/null 2>&1 & ) 2>/dev/null
+fi
 
 node /Users/andrejbetak/.ai-router/ai.js --dry "$PROMPT" 2>/dev/null
 exit 0

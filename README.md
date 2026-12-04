@@ -16,6 +16,20 @@ plan) — no API keys. Design and research: [`docs/ARCHITECTURE-v2.md`](docs/ARC
 Quota policy: near the limit a side only reviews (one effort lower); out of quota → the other
 side works alone and the run is marked **UNVERIFIED**; high stakes without a cross-check → asks you.
 
+## Plan usage → routing (measured, 0 tokens)
+
+`ai --usage` shows both subscriptions side by side: Claude via `claude -p "/usage"`, Codex via
+`codex app-server` → `account/rateLimits/read` (5-hour and weekly windows, reset times, plan),
+plus Claude Code tokens per model (transcripts, 7 days) and router calls/tokens per family.
+The hook refreshes `usage.json` every 10 minutes in the background.
+
+The router uses it:
+- **status** near / out from measured % (near: session ≥ 75 % or week ≥ 85 %; out: ≥ 95 / 97 %),
+  plus usage-limit errors and the manual `--set-load` override;
+- **pace-aware headroom**: projected % at the end of each window at today's pace (26 % used
+  9 % into the week ⇒ runs out early ⇒ 0 headroom); when one plan has ≥ 25 pts more headroom,
+  easy / solo work moves to it. Hard decisions and risky code keep their strength-based roles.
+
 ## Models (always newest)
 
 - **Claude**: CLI aliases `opus` / `sonnet` / `haiku` (Claude Code resolves them to the newest model) + `--effort`.
@@ -36,6 +50,7 @@ ai --tier frontier --effort high "task"
 ai --verify --test "npm test" --cwd ~/proj "task"
 ai --status                      # models, quota
 ai --stats                       # per protocol: how often the partner changed the result
+ai --usage                       # plan usage of both subscriptions + where tokens go
 ai --sync                        # refresh models now
 ai --set-load 85                 # Claude load (v1 load-shedding)
 ```

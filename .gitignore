@@ -1,4 +1,6 @@
-models.json
 models-changelog.md
+models.json
 runs/
 state.json
+usage-history.jsonl
+usage.json

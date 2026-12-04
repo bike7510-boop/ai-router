@@ -14,6 +14,7 @@
  *   ai --stats                      does the second model change outcomes? (from runs/)
  *   ai --set-load 85                Claude context load (v1 load-shedding, still honoured)
  *   ai --sync                       refresh models.json now (normally daily from the hook)
+ *   ai --usage                      plan usage of both subscriptions + where the tokens go (measured)
  */
 import { execFileSync } from 'child_process';
 import { join, dirname } from 'path';
@@ -25,6 +26,7 @@ import { planRun, execute, sessionHint } from './lib/protocols.js';
 import { run } from './lib/agents.js';
 import { detectTestCommand, runTests, diffStat, diffText } from './lib/verify.js';
 import { createRun, allMetrics } from './lib/record.js';
+import { snapshot, lastSnapshot, projected } from './lib/usage.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -44,6 +46,8 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--status') opts.cmd = 'status';
   else if (a === '--stats') opts.cmd = 'stats';
   else if (a === '--sync') opts.cmd = 'sync';
+  else if (a === '--usage') opts.cmd = 'usage';
+  else if (a === '--usage-refresh') opts.cmd = 'usage-refresh';
   else if (a === '--set-load') { opts.cmd = 'set-load'; opts.load = parseInt(argv[++i], 10); }
   else words.push(a);
 }
@@ -59,6 +63,47 @@ if (opts.cmd === 'set-load') {
 }
 if (opts.cmd === 'sync') {
   execFileSync('node', [join(HERE, 'sync-models.js')], { stdio: 'inherit' });
+  process.exit(0);
+}
+if (opts.cmd === 'usage-refresh') {          // quiet refresh for the hook (limits only, fast)
+  await snapshot({ tokens: false });
+  process.exit(0);
+}
+if (opts.cmd === 'usage') {
+  const u = await snapshot();
+  const bar = p => { if (p == null) return '   ?     '; const n = Math.round(p / 10); return `${'█'.repeat(n)}${'░'.repeat(10 - n)} ${String(p).padStart(3)}%`; };
+  const when = t => { if (!t) return '?'; const h = (t - Date.now()) / 36e5; return h < 24 ? `in ${h.toFixed(1)} h` : new Date(t).toLocaleString('sk-SK', { weekday: 'short', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+  const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(0) + 'k' : String(n);
+  box('AI Router — plan usage (measured, 0 tokens)', () => {
+    for (const [name, l] of [['Claude', u.claude], ['Codex', u.codex]]) {
+      if (!l.ok) { line(`${name.padEnd(7)} unavailable: ${l.error}`); continue; }
+      line(`${name.padEnd(7)} ${l.plan || ''}  · status ${quotaStatus(name.toLowerCase())} · headroom at today's pace ${Math.round((u.headroom[name.toLowerCase()] ?? 0) * 100)}%`);
+      const pj = (w, k) => { const p = projected(w, k); return p == null ? '' : `  → ${Math.round(p)}% by reset at this pace${p >= 100 ? ' ⚠ runs out early' : ''}`; };
+      line(`  5-hour  ${bar(l.session?.usedPercent)}  resets ${when(l.session?.resetsAt)}${pj(l.session, 'session')}`);
+      line(`  week    ${bar(l.week?.usedPercent)}  resets ${when(l.week?.resetsAt)}${pj(l.week, 'week')}`);
+    }
+    if (u.claude.ok) {
+      line('');
+      line(`Claude Code: ${u.claude.requests24h} requests / 24 h, ${u.claude.requests7d} / 7 days`);
+      const rows = Object.entries(u.claudeTokens7d || {}).sort((a, b) => (b[1].output + b[1].cacheWrite) - (a[1].output + a[1].cacheWrite));
+      for (const [m, t] of rows.slice(0, 5))
+        line(`  ${m.padEnd(20)} ${String(t.requests).padStart(5)} req · in ${fmt(t.input + t.cacheWrite)} · cache-read ${fmt(t.cacheRead)} · out ${fmt(t.output)}`);
+      for (const tip of u.claude.tips.slice(0, 3)) line(`  tip: ${tip}`);
+      if (u.claude.topMcp) line(`  MCP share: ${u.claude.topMcp}`);
+    }
+    const rf = u.router7d.byFamily, rp = u.router7d.byProtocol;
+    if (Object.keys(rf).length) {
+      line('');
+      line('Router runs (7 days):');
+      for (const [f, v] of Object.entries(rf)) line(`  ${f.padEnd(7)} ${v.calls} calls · ${Math.round(v.ms / 1000)} s · ${fmt(v.tokens)} tokens${v.limited ? ` · ${v.limited}× hit limit` : ''}`);
+      for (const [p, v] of Object.entries(rp)) line(`  ${p.padEnd(7)} ${v.runs} runs · partner changed the result ${Math.round(100 * v.partnerChanged / v.runs)}%`);
+    }
+    line('');
+    const hc = u.headroom.claude, hx = u.headroom.codex;
+    if (hc != null && hx != null) line(Math.abs(hc - hx) > 0.25
+      ? `routing: easy work goes to ${hc > hx ? 'Claude' : 'Codex'} (headroom gap ${Math.round(Math.abs(hc - hx) * 100)} pts)`
+      : 'routing: both plans have similar headroom — tasks follow strengths');
+  });
   process.exit(0);
 }
 if (opts.cmd === 'status') {
